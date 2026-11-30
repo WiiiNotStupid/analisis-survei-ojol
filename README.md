@@ -83,11 +83,11 @@ Analisis dilakukan dengan **R (`4.6.1`)** dan **R Markdown** (`dplyr`, `tidyr`, 
 ## Anggota Kelompok 3
 
 | Nama                   | NIM          |
-| ---------------------- | ------------ |
-| Wibi Wicaksana       | 3337260021 |
-| FAZLURRAHMAN ALFARD  | 3337260010 |
-| MULLAH MUHAMMAD UMAR | 3337260062 |
-| MUHAMMAD GIAN PRATAMA | 3337260092 |
-| NEHAN ALINSKIE       | 3337260130 |
+|------------------------|--------------|
+| WIBI WICAKSANA         | 3337260021   |
+| FAZLURRAHMAN ALFARD    | 3337260010   |
+| MULLAH MUHAMMAD UMAR   | 3337260062   |
+| MUHAMMAD GIAN PRATAMA  | 3337260092   |
+| NEHAN ALINSKIE         | 3337260130   |
 
 Hasil laporan lengkap akan dihasilkan sebagai `Analisis_Survei_Ojol.html`.
