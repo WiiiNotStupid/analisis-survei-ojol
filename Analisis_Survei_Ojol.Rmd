@@ -1,0 +1,646 @@
+---
+title: "Analisis Kuantitatif Kepuasan dan Loyalitas Pengguna Layanan Ojek Online"
+subtitle: "Pendekatan Deskriptif, Uji Instrumen, Korelasi, Regresi Linear Berganda, dan Regresi Ordinal"
+author: "Laporan Analisis Statistika (R Markdown)"
+date: "`r format(Sys.Date(), '%d %B %Y')`"
+output:
+  html_document:
+    toc: true
+    toc_float:
+      collapsed: false
+      smooth_scroll: true
+    toc_depth: 3
+    number_sections: true
+    theme: flatly
+    highlight: tango
+    code_folding: hide
+    df_print: paged
+---
+
+```{r setup, include=FALSE}
+knitr::opts_chunk$set(
+  echo = TRUE,
+  warning = FALSE,
+  message = FALSE,
+  fig.align = "center",
+  fig.width = 8.5,
+  fig.height = 5,
+  dpi = 150
+)
+
+library(dplyr)
+library(tidyr)
+library(ggplot2)
+library(scales)
+library(knitr)
+library(kableExtra)
+library(MASS)
+library(xml2)
+
+theme_set(
+  theme_minimal(base_size = 11) +
+    theme(
+      plot.title = element_text(face = "bold", size = 13, margin = margin(b = 6)),
+      plot.subtitle = element_text(color = "grey35", size = 10, margin = margin(b = 10)),
+      panel.grid.minor = element_blank(),
+      legend.position = "bottom"
+    )
+)
+
+# Helper pembacaan Excel (.xlsx) yang kompatibel dengan readxl maupun fallback xml2 murni
+read_xlsx_safe <- function(path, sheet_index = 1) {
+  if (requireNamespace("readxl", quietly = TRUE)) {
+    return(as.data.frame(readxl::read_excel(path, sheet = sheet_index)))
+  }
+  tmp <- tempfile()
+  dir.create(tmp)
+  on.exit(unlink(tmp, recursive = TRUE), add = TRUE)
+  utils::unzip(path, exdir = tmp)
+
+  ss_path <- file.path(tmp, "xl", "sharedStrings.xml")
+  ss <- character(0)
+  if (file.exists(ss_path)) {
+    ss_doc <- xml2::read_xml(ss_path)
+    ns_ss <- xml2::xml_ns(ss_doc)
+    si_nodes <- xml2::xml_find_all(ss_doc, ".//d1:si", ns_ss)
+    ss <- vapply(si_nodes, function(n) {
+      paste(xml2::xml_text(xml2::xml_find_all(n, ".//d1:t", ns_ss)), collapse = "")
+    }, character(1))
+  }
+
+  sh_path <- file.path(tmp, "xl", "worksheets", paste0("sheet", sheet_index, ".xml"))
+  sh_doc <- xml2::read_xml(sh_path)
+  ns_sh <- xml2::xml_ns(sh_doc)
+  rows <- xml2::xml_find_all(sh_doc, ".//d1:row", ns_sh)
+
+  parsed <- lapply(rows, function(r) {
+    cells <- xml2::xml_find_all(r, "./d1:c", ns_sh)
+    vapply(cells, function(c) {
+      t_attr <- xml2::xml_attr(c, "t")
+      v_node <- xml2::xml_find_first(c, "./d1:v", ns_sh)
+      if (is.na(v_node)) return(NA_character_)
+      val <- xml2::xml_text(v_node)
+      if (!is.na(t_attr) && t_attr == "s") ss[as.integer(val) + 1] else val
+    }, character(1))
+  })
+
+  parsed <- parsed[vapply(parsed, function(x) length(x) > 0 && any(!is.na(x)), logical(1))]
+  hdr <- parsed[[1]]
+  mat <- do.call(rbind, parsed[-1])
+  df <- as.data.frame(mat, stringsAsFactors = FALSE)
+  names(df) <- hdr
+  df
+}
+
+# Helper untuk memformat tabel secara konsisten
+fmt_tbl <- function(df, caption = NULL, digits = 3) {
+  knitr::kable(df, caption = caption, digits = digits, align = "l") %>%
+    kableExtra::kable_styling(
+      bootstrap_options = c("striped", "hover", "condensed", "responsive"),
+      full_width = FALSE,
+      position = "center"
+    )
+}
+```
+
+# Pendahuluan & Metode Pengumpulan Data
+
+```{r load-data}
+data_path <- "Data_Survei_Ojol_Rapi.xlsx"
+raw_data <- read_xlsx_safe(data_path, sheet_index = 1)
+ket_data <- read_xlsx_safe(data_path, sheet_index = 2)
+
+# Pembersihan & konversi tipe data
+likert_levels <- c("Sangat Tidak Setuju", "Tidak Setuju", "Netral", "Setuju", "Sangat Setuju")
+likert_map <- setNames(1:5, likert_levels)
+
+df <- raw_data %>%
+  mutate(
+    No = as.integer(No),
+    # Excel serial date (origin 1899-12-30) ke POSIXct WIB
+    Waktu_Num = suppressWarnings(as.numeric(`Waktu Pengisian`)),
+    Waktu_Pengisian = as.POSIXct((Waktu_Num - 25569) * 86400, origin = "1970-01-01", tz = "UTC"),
+    Tanggal = as.Date(Waktu_Pengisian),
+    Jurusan = trimws(as.character(Jurusan)),
+    Kelompok_Jurusan = ifelse(Jurusan == "Informatika", "Informatika", "Non-Informatika"),
+    Kecepatan_F = factor(`Kecepatan Penjemputan`, levels = likert_levels, ordered = TRUE),
+    Keamanan_F  = factor(`Keamanan Perjalanan`, levels = likert_levels, ordered = TRUE),
+    Kepuasan_F  = factor(`Kepuasan Aplikasi`, levels = likert_levels, ordered = TRUE),
+    Loyalitas_F = factor(`Loyalitas Penggunaan`, levels = likert_levels, ordered = TRUE),
+    Tarif_F     = factor(`Tarif & Promo`, levels = likert_levels, ordered = TRUE),
+    Kecepatan   = unname(likert_map[`Kecepatan Penjemputan`]),
+    Keamanan    = unname(likert_map[`Keamanan Perjalanan`]),
+    Kepuasan    = unname(likert_map[`Kepuasan Aplikasi`]),
+    Loyalitas   = unname(likert_map[`Loyalitas Penggunaan`]),
+    Tarif       = unname(likert_map[`Tarif & Promo`])
+  )
+
+n_total <- nrow(df)
+n_na <- sum(is.na(df[, c("Jurusan", "Kecepatan", "Keamanan", "Kepuasan", "Loyalitas", "Tarif")]))
+tgl_min <- format(min(df$Tanggal, na.rm = TRUE), "%d %b %Y")
+tgl_max <- format(max(df$Tanggal, na.rm = TRUE), "%d %b %Y")
+```
+
+## Sumber dan Karakteristik Data
+
+Data penelitian bersumber dari berkas **`Data_Survei_Ojol_Rapi.xlsx`** (sheet `Data` dan `Keterangan`) yang merupakan hasil survei kuesioner tertutup terhadap pengguna layanan ojek online (*ojol*) di lingkungan mahasiswa.
+
+- **Ukuran Sampel ($N$)**: `r n_total` responden.
+- **Periode Pengisian**: `r tgl_min` hingga `r tgl_max`.
+- **Kelengkapan Data (*Missing Values*)**: `r n_na` nilai hilang (`NA`) pada seluruh variabel inti.
+- **Audit Kualitas Data**: Berdasarkan sheet `Keterangan`, tidak ada baris yang dihapus dari data mentah. Namun, pemeriksaan deskriptif menemukan 1 entri `Jurusan = "Statis"` (Responden No. 37) yang juga merupakan satu-satunya responden dengan nilai `Loyalitas Penggunaan = "Sangat Tidak Setuju"` (skor 1). Oleh karena itu, responden No. 37 dipertahankan pada analisis utama ($N = 50$) dan dievaluasi pengaruhnya melalui **analisis sensitivitas** ($N = 49$).
+
+# Variabel Penelitian & Definisi Operasional
+
+Penelitian ini menggunakan pendekatan kuantitatif dengan 4 variabel independen ($X$), 1 variabel dependen ($Y$), dan 1 variabel kategori/demografi (`Jurusan`). Seluruh item persepsi diukur menggunakan **skala Likert 5 poin** (`1 = Sangat Tidak Setuju`, `2 = Tidak Setuju`, `3 = Netral`, `4 = Setuju`, `5 = Sangat Setuju`).
+
+```{r tabel-variabel}
+var_def <- data.frame(
+  Peran = c(
+    "Independen (X1)",
+    "Independen (X2)",
+    "Independen (X3)",
+    "Independen (X4)",
+    "Dependen (Y)",
+    "Demografi / Kontrol"
+  ),
+  Variabel = c(
+    "Kecepatan Penjemputan",
+    "Keamanan Perjalanan",
+    "Kepuasan Aplikasi",
+    "Tarif & Promo",
+    "Loyalitas Penggunaan",
+    "Jurusan"
+  ),
+  Skala = c(
+    "Ordinal / Interval (Likert 1-5)",
+    "Ordinal / Interval (Likert 1-5)",
+    "Ordinal / Interval (Likert 1-5)",
+    "Ordinal / Interval (Likert 1-5)",
+    "Ordinal / Interval (Likert 1-5)",
+    "Nominal (6 kategori)"
+  ),
+  Pertanyaan_Kuesioner = c(
+    ket_data[1, 2],
+    ket_data[2, 2],
+    ket_data[3, 2],
+    ket_data[5, 2],
+    ket_data[4, 2],
+    "Program studi / jurusan responden"
+  ),
+  stringsAsFactors = FALSE
+)
+
+fmt_tbl(var_def, caption = "Tabel 1. Definisi Operasional Variabel Penelitian")
+```
+
+# Metode, Model, Uji, Perangkat, dan Evaluasi
+
+- **Perangkat**: R (`r R.version.string`), R Markdown, `dplyr`, `tidyr`, `ggplot2`, `scales`, `MASS`, `knitr`, `kableExtra`, `xml2`.
+- **Metode & Model**:
+  1. **Statistik Deskriptif**: Mean, SD, Median, IQR, dan proporsi positif (*Setuju* + *Sangat Setuju*).
+  2. **Uji Instrumen**: *Cronbach's Alpha* ($\alpha \ge 0.70$) & *Corrected Item-Total Correlation* ($r_{it} \ge 0.30$).
+  3. **Korelasi & Uji Beda**: Korelasi Spearman ($\rho$), Kruskal-Wallis, dan Mann-Whitney U.
+  4. **Regresi Linear Berganda (OLS)**: $Y = \beta_0 + \beta_1 X_1 + \beta_2 X_2 + \beta_3 X_3 + \beta_4 X_4 + \varepsilon$.
+  5. **Model Pembanding**: *Ordinal Logistic Regression* (`MASS::polr`) & OLS tanpa outlier No. 37 ($N = 49$).
+- **Evaluasi & Uji Asumsi**: $R^2$, Adj. $R^2$, Uji $F$, Uji $t$, RMSE, MAE, AIC/BIC; serta Shapiro-Wilk (normalitas), Breusch-Pagan (homoskedastisitas), VIF (multikolinearitas), Durbin-Watson (autokorelasi), dan Cook's Distance (outlier).
+
+# Hasil dan Temuan
+
+## Profil Responden
+
+```{r profil-jurusan}
+jurusan_tbl <- df %>%
+  count(Jurusan, name = "Jumlah") %>%
+  arrange(desc(Jumlah)) %>%
+  mutate(
+    Persentase = paste0(round(Jumlah / sum(Jumlah) * 100, 1), "%")
+  )
+
+fmt_tbl(jurusan_tbl, caption = "Tabel 2. Distribusi Responden Berdasarkan Jurusan")
+```
+
+```{r plot-jurusan, fig.height=4}
+jurusan_tbl %>%
+  mutate(Jurusan = reorder(Jurusan, Jumlah)) %>%
+  ggplot(aes(x = Jurusan, y = Jumlah, fill = Jurusan == "Informatika")) +
+  geom_col(width = 0.65, show.legend = FALSE) +
+  geom_text(aes(label = paste0(Jumlah, " (", Persentase, ")")), hjust = -0.15, size = 3.6) +
+  coord_flip() +
+  scale_y_continuous(expand = expansion(mult = c(0, 0.2))) +
+  scale_fill_manual(values = c("TRUE" = "#2C7FB8", "FALSE" = "#7FCDBB")) +
+  labs(
+    title = "Distribusi Responden Berdasarkan Jurusan",
+    subtitle = "Mayoritas responden berasal dari jurusan Informatika (64%)",
+    x = NULL,
+    y = "Jumlah Responden"
+  )
+```
+
+## Statistik Deskriptif Variabel Penelitian
+
+```{r deskriptif}
+var_cols <- c("Kecepatan", "Keamanan", "Kepuasan", "Tarif", "Loyalitas")
+var_labels <- c(
+  Kecepatan = "Kecepatan Penjemputan (X1)",
+  Keamanan  = "Keamanan Perjalanan (X2)",
+  Kepuasan  = "Kepuasan Aplikasi (X3)",
+  Tarif     = "Tarif & Promo (X4)",
+  Loyalitas = "Loyalitas Penggunaan (Y)"
+)
+
+desc_tbl <- lapply(var_cols, function(v) {
+  x <- df[[v]]
+  data.frame(
+    Variabel = var_labels[v],
+    N = length(x),
+    Mean = round(mean(x), 3),
+    SD = round(sd(x), 3),
+    Median = median(x),
+    IQR = IQR(x),
+    Min = min(x),
+    Max = max(x),
+    Positif_Pct = paste0(round(mean(x >= 4) * 100, 1), "%"),
+    stringsAsFactors = FALSE
+  )
+}) %>% bind_rows()
+
+fmt_tbl(desc_tbl, caption = "Tabel 3. Statistik Deskriptif Variabel Persepsi (Skala 1-5)")
+```
+
+```{r plot-likert, fig.height=4.5}
+likert_long <- df %>%
+  dplyr::select(Kecepatan_F, Keamanan_F, Kepuasan_F, Tarif_F, Loyalitas_F) %>%
+  tidyr::pivot_longer(everything(), names_to = "Var", values_to = "Skor") %>%
+  mutate(
+    Var = recode(Var,
+      Kecepatan_F = "Kecepatan Penjemputan (X1)",
+      Keamanan_F  = "Keamanan Perjalanan (X2)",
+      Kepuasan_F  = "Kepuasan Aplikasi (X3)",
+      Tarif_F     = "Tarif & Promo (X4)",
+      Loyalitas_F = "Loyalitas Penggunaan (Y)"
+    ),
+    Var = factor(Var, levels = rev(unname(var_labels))),
+    Skor = factor(Skor, levels = likert_levels)
+  ) %>%
+  count(Var, Skor, .drop = FALSE) %>%
+  group_by(Var) %>%
+  mutate(Pct = n / sum(n)) %>%
+  ungroup()
+
+ggplot(likert_long, aes(x = Var, y = Pct, fill = Skor)) +
+  geom_col(position = "stack", width = 0.68) +
+  geom_text(
+    aes(label = ifelse(Pct >= 0.06, paste0(round(Pct * 100), "%"), "")),
+    position = position_stack(vjust = 0.5),
+    size = 3.1, color = "white", fontface = "bold"
+  ) +
+  coord_flip() +
+  scale_y_continuous(labels = percent_format()) +
+  scale_fill_manual(values = c(
+    "Sangat Tidak Setuju" = "#D73027",
+    "Tidak Setuju"        = "#FC8D59",
+    "Netral"              = "#999999",
+    "Setuju"              = "#4575B4",
+    "Sangat Setuju"       = "#1A9850"
+  )) +
+  labs(
+    title = "Proporsi Jawaban Skala Likert per Dimensi",
+    subtitle = "Sebaran jawaban terkonsentrasi pada kategori Setuju dan Sangat Setuju (ceiling effect)",
+    x = NULL, y = "Proporsi Responden", fill = "Kategori"
+  )
+```
+
+## Uji Reliabilitas dan Validitas Konstruk
+
+```{r reliabilitas}
+mat_items <- as.matrix(df[, var_cols])
+k_items <- ncol(mat_items)
+var_items <- apply(mat_items, 2, var)
+var_total <- var(rowSums(mat_items))
+cronbach_alpha <- (k_items / (k_items - 1)) * (1 - sum(var_items) / var_total)
+
+item_stats <- lapply(seq_along(var_cols), function(i) {
+  v <- var_cols[i]
+  rest_sum <- rowSums(mat_items[, -i, drop = FALSE])
+  r_it <- cor(mat_items[, i], rest_sum)
+  # Alpha if item deleted
+  sub_mat <- mat_items[, -i, drop = FALSE]
+  k_sub <- ncol(sub_mat)
+  alpha_del <- (k_sub / (k_sub - 1)) * (1 - sum(apply(sub_mat, 2, var)) / var(rowSums(sub_mat)))
+  data.frame(
+    Item = var_labels[v],
+    Corrected_Item_Total_r = round(r_it, 3),
+    Alpha_If_Deleted = round(alpha_del, 3),
+    Keterangan = ifelse(r_it >= 0.30, "Valid (r >= 0.30)", "Perlu Perhatian"),
+    stringsAsFactors = FALSE
+  )
+}) %>% bind_rows()
+
+fmt_tbl(
+  item_stats,
+  caption = paste0("Tabel 4. Uji Reliabilitas & Validitas Item (Cronbach's Alpha Keseluruhan = ", round(cronbach_alpha, 3), ")")
+)
+```
+
+Nilai **Cronbach's Alpha** sebesar **`r round(cronbach_alpha, 3)`** (`r ifelse(cronbach_alpha >= 0.70, "memenuhi ambang batas reliabilitas >= 0.70", "sedikit di bawah 0.70")`), dan seluruh item memiliki *Corrected Item-Total Correlation* di atas `0.30` (`r min(item_stats$Corrected_Item_Total_r)` hingga `r max(item_stats$Corrected_Item_Total_r)`), menunjukkan konsistensi internal yang baik.
+
+## Analisis Korelasi (Spearman & Pearson)
+
+```{r korelasi}
+cor_spearman <- cor(mat_items, method = "spearman")
+cor_pearson  <- cor(mat_items, method = "pearson")
+
+cor_df_long <- as.data.frame(as.table(cor_spearman)) %>%
+  rename(Var1 = Var1, Var2 = Var2, Rho = Freq) %>%
+  mutate(
+    Var1 = factor(Var1, levels = var_cols, labels = c("Kecepatan", "Keamanan", "Kepuasan", "Tarif & Promo", "Loyalitas")),
+    Var2 = factor(Var2, levels = rev(var_cols), labels = rev(c("Kecepatan", "Keamanan", "Kepuasan", "Tarif & Promo", "Loyalitas")))
+  )
+
+ggplot(cor_df_long, aes(x = Var1, y = Var2, fill = Rho)) +
+  geom_tile(color = "white", linewidth = 0.8) +
+  geom_text(aes(label = sprintf("%.2f", Rho)), color = ifelse(abs(cor_df_long$Rho) > 0.55, "white", "black"), fontface = "bold", size = 3.8) +
+  scale_fill_gradient2(low = "#D73027", mid = "#F7F7F7", high = "#1A9850", midpoint = 0.35, limits = c(0, 1)) +
+  labs(
+    title = "Heatmap Matriks Korelasi Spearman (rho)",
+    subtitle = "Hubungan monotonik antar variabel persepsi layanan dan loyalitas",
+    x = NULL, y = NULL, fill = "Spearman rho"
+  ) +
+  theme(axis.text.x = element_text(angle = 20, hjust = 1))
+```
+
+```{r tabel-korelasi-y}
+cor_y_tbl <- lapply(c("Kecepatan", "Keamanan", "Kepuasan", "Tarif"), function(v) {
+  sp <- suppressWarnings(cor.test(df[[v]], df$Loyalitas, method = "spearman"))
+  pe <- cor.test(df[[v]], df$Loyalitas, method = "pearson")
+  data.frame(
+    Prediktor = var_labels[v],
+    Spearman_rho = round(unname(sp$estimate), 3),
+    Spearman_p = round(sp$p.value, 4),
+    Pearson_r = round(unname(pe$estimate), 3),
+    Pearson_p = round(pe$p.value, 4),
+    stringsAsFactors = FALSE
+  )
+}) %>% bind_rows()
+
+fmt_tbl(cor_y_tbl, caption = "Tabel 5. Korelasi Prediktor terhadap Loyalitas Penggunaan (Y)")
+```
+
+## Uji Beda Loyalitas Berdasarkan Jurusan
+
+```{r uji-beda-jurusan}
+kw_test <- kruskal.test(Loyalitas ~ Jurusan, data = df)
+mw_test <- wilcox.test(Loyalitas ~ Kelompok_Jurusan, data = df)
+
+beda_tbl <- data.frame(
+  Uji = c("Kruskal-Wallis (Semua Jurusan)", "Mann-Whitney U (Informatika vs Non-Informatika)"),
+  Statistik = c(
+    paste0("H = ", round(unname(kw_test$statistic), 3), " (df = ", kw_test$parameter, ")"),
+    paste0("W = ", round(unname(mw_test$statistic), 1))
+  ),
+  p_value = round(c(kw_test$p.value, mw_test$p.value), 4),
+  Keputusan = ifelse(c(kw_test$p.value, mw_test$p.value) < 0.05, "Signifikan (Tolak H0)", "Tidak Signifikan (Terima H0)"),
+  stringsAsFactors = FALSE
+)
+
+fmt_tbl(beda_tbl, caption = "Tabel 6. Uji Perbedaan Loyalitas Penggunaan Antar Jurusan")
+```
+
+```{r plot-jurusan-loyalitas, fig.height=4}
+ggplot(df, aes(x = reorder(Jurusan, Loyalitas, FUN = median), y = Loyalitas, fill = Jurusan)) +
+  geom_boxplot(alpha = 0.7, outlier.shape = NA, show.legend = FALSE) +
+  geom_jitter(width = 0.15, height = 0.08, alpha = 0.75, size = 2, show.legend = FALSE) +
+  scale_y_continuous(breaks = 1:5, limits = c(0.8, 5.2)) +
+  labs(
+    title = "Sebaran Skor Loyalitas Penggunaan per Jurusan",
+    subtitle = paste0("Kruskal-Wallis p = ", round(kw_test$p.value, 4), " (tidak terdapat perbedaan signifikan antar jurusan)"),
+    x = "Jurusan", y = "Skor Loyalitas (1-5)"
+  )
+```
+
+## Pemodelan Regresi Linear Berganda (OLS)
+
+```{r regresi-ols}
+ols_full <- lm(Loyalitas ~ Kecepatan + Keamanan + Kepuasan + Tarif, data = df)
+ols_sum  <- summary(ols_full)
+
+# Koefisien terstandarisasi (Beta)
+df_std <- as.data.frame(scale(df[, c("Loyalitas", "Kecepatan", "Keamanan", "Kepuasan", "Tarif")]))
+ols_std <- lm(Loyalitas ~ Kecepatan + Keamanan + Kepuasan + Tarif, data = df_std)
+
+coef_mat <- ols_sum$coefficients
+ci_mat   <- confint(ols_full)
+
+reg_tbl <- data.frame(
+  Term = c("Intersep (b0)", "Kecepatan Penjemputan (X1)", "Keamanan Perjalanan (X2)", "Kepuasan Aplikasi (X3)", "Tarif & Promo (X4)"),
+  Estimate = round(coef_mat[, "Estimate"], 4),
+  Std_Error = round(coef_mat[, "Std. Error"], 4),
+  Beta_Std = c(NA, round(coef(ols_std)[-1], 4)),
+  t_value = round(coef_mat[, "t value"], 3),
+  p_value = round(coef_mat[, "Pr(>|t|)"], 4),
+  CI_95 = paste0("[", round(ci_mat[, 1], 3), ", ", round(ci_mat[, 2], 3), "]"),
+  Signif = ifelse(coef_mat[, "Pr(>|t|)"] < 0.01, "***",
+           ifelse(coef_mat[, "Pr(>|t|)"] < 0.05, "**",
+           ifelse(coef_mat[, "Pr(>|t|)"] < 0.10, "*", "ns"))),
+  stringsAsFactors = FALSE
+)
+
+fmt_tbl(reg_tbl, caption = "Tabel 7. Hasil Estimasi Regresi Linear Berganda (OLS) terhadap Loyalitas Penggunaan")
+```
+
+```{r evaluasi-ols}
+f_stat <- ols_sum$fstatistic
+f_pval <- pf(f_stat[1], f_stat[2], f_stat[3], lower.tail = FALSE)
+res_full <- residuals(ols_full)
+rmse_full <- sqrt(mean(res_full^2))
+mae_full  <- mean(abs(res_full))
+
+eval_tbl <- data.frame(
+  Metrik = c("R-squared (R2)", "Adjusted R-squared", "Uji Simultan F-statistic", "p-value Uji F", "RMSE", "MAE", "AIC", "BIC"),
+  Nilai = c(
+    round(ols_sum$r.squared, 4),
+    round(ols_sum$adj.r.squared, 4),
+    paste0(round(f_stat[1], 3), " (df1=", f_stat[2], ", df2=", f_stat[3], ")"),
+    format.pval(f_pval, digits = 4),
+    round(rmse_full, 4),
+    round(mae_full, 4),
+    round(AIC(ols_full), 2),
+    round(BIC(ols_full), 2)
+  ),
+  stringsAsFactors = FALSE
+)
+
+fmt_tbl(eval_tbl, caption = "Tabel 8. Metrik Evaluasi Kebaikan Model OLS")
+```
+
+```{r plot-koefisien, fig.height=4}
+coef_plot_df <- reg_tbl[-1, ] %>%
+  mutate(
+    CI_low  = ci_mat[-1, 1],
+    CI_high = ci_mat[-1, 2],
+    Term = factor(Term, levels = rev(Term))
+  )
+
+ggplot(coef_plot_df, aes(x = Estimate, y = Term, color = p_value < 0.05)) +
+  geom_vline(xintercept = 0, linetype = "dashed", color = "grey50") +
+  geom_errorbarh(aes(xmin = CI_low, xmax = CI_high), height = 0.2, linewidth = 0.8) +
+  geom_point(size = 3.2) +
+  scale_color_manual(values = c("TRUE" = "#1A9850", "FALSE" = "#7570B3"), labels = c("TRUE" = "Signifikan (p < 0.05)", "FALSE" = "Tidak Signifikan")) +
+  labs(
+    title = "Estimasi Koefisien Regresi (OLS) dengan Interval Kepercayaan 95%",
+    subtitle = "Garis vertikal putus-putus menunjukkan nilai nol (tidak berpengaruh)",
+    x = "Koefisien Regresi (Estimate)", y = NULL, color = "Status"
+  )
+```
+
+## Uji Asumsi Klasik OLS
+
+```{r uji-asumsi}
+# 1. Normalitas Residual (Shapiro-Wilk)
+sw_test <- shapiro.test(res_full)
+
+# 2. Homoskedastisitas (Breusch-Pagan test manual eksak)
+e2_std <- res_full^2 / mean(res_full^2)
+bp_aux <- lm(res_full^2 ~ Kecepatan + Keamanan + Kepuasan + Tarif, data = df)
+bp_lm  <- nrow(df) * summary(bp_aux)$r.squared
+bp_p   <- pchisq(bp_lm, df = 4, lower.tail = FALSE)
+
+# 3. Multikolinearitas (VIF manual eksak)
+pred_names <- c("Kecepatan", "Keamanan", "Kepuasan", "Tarif")
+vif_vals <- sapply(pred_names, function(p) {
+  others <- setdiff(pred_names, p)
+  f <- as.formula(paste(p, "~", paste(others, collapse = " + ")))
+  r2_j <- summary(lm(f, data = df))$r.squared
+  1 / (1 - r2_j)
+})
+
+# 4. Autokorelasi (Durbin-Watson manual eksak)
+dw_stat <- sum(diff(res_full)^2) / sum(res_full^2)
+
+# 5. Outlier & Titik Berpengaruh (Cook's Distance)
+cooks_d <- cooks.distance(ols_full)
+max_cook <- max(cooks_d)
+max_cook_id <- df$No[which.max(cooks_d)]
+
+asumsi_tbl <- data.frame(
+  Asumsi = c(
+    "Normalitas Residual (Shapiro-Wilk)",
+    "Homoskedastisitas (Breusch-Pagan)",
+    "Bebas Multikolinearitas (Max VIF)",
+    "Bebas Autokorelasi (Durbin-Watson)",
+    "Titik Berpengaruh (Max Cook's D)"
+  ),
+  Statistik = c(
+    paste0("W = ", round(sw_test$statistic, 4)),
+    paste0("LM = ", round(bp_lm, 4), " (df = 4)"),
+    paste0("Max VIF = ", round(max(vif_vals), 3), " (Min Tol = ", round(1 / max(vif_vals), 3), ")"),
+    paste0("DW = ", round(dw_stat, 3)),
+    paste0("Max D = ", round(max_cook, 3), " (Responden No. ", max_cook_id, ")")
+  ),
+  p_value_atau_Ambang = c(
+    paste0("p = ", round(sw_test$p.value, 4), " (> 0.05)"),
+    paste0("p = ", round(bp_p, 4), " (> 0.05)"),
+    "VIF < 5.0",
+    "1.5 < DW < 2.5",
+    paste0("Ambang 4/N = ", round(4 / nrow(df), 3))
+  ),
+  Status = c(
+    ifelse(sw_test$p.value > 0.05, "Terpenuhi", "Tidak Terpenuhi"),
+    ifelse(bp_p > 0.05, "Terpenuhi", "Tidak Terpenuhi"),
+    ifelse(max(vif_vals) < 5, "Terpenuhi", "Perlu Perhatian"),
+    ifelse(dw_stat >= 1.5 & dw_stat <= 2.5, "Terpenuhi", "Perlu Perhatian"),
+    ifelse(max_cook < 1, paste0("Terdeteksi observasi berpengaruh (No. ", max_cook_id, ")"), "Ada outlier berat (D >= 1)")
+  ),
+  stringsAsFactors = FALSE
+)
+
+fmt_tbl(asumsi_tbl, caption = "Tabel 9. Ringkasan Hasil Uji Asumsi Klasik Regresi OLS")
+```
+
+```{r vif-detail}
+vif_tbl <- data.frame(
+  Prediktor = var_labels[pred_names],
+  VIF = round(vif_vals, 3),
+  Tolerance = round(1 / vif_vals, 3),
+  stringsAsFactors = FALSE
+)
+fmt_tbl(vif_tbl, caption = "Tabel 10. Nilai VIF dan Tolerance Tiap Prediktor")
+```
+
+```{r plot-diagnostik, fig.height=6.5}
+par(mfrow = c(2, 2), mar = c(4.2, 4.2, 2.8, 1.5))
+plot(ols_full, which = 1)
+plot(ols_full, which = 2)
+plot(ols_full, which = 3)
+plot(ols_full, which = 4)
+par(mfrow = c(1, 1))
+```
+
+## Analisis Sensitivitas & Model Pembanding (Ordinal Logistic Regression)
+
+Mengingat Responden No. 37 memiliki nilai Cook's Distance terbesar (`r round(max_cook, 3)`) serta entri jurusan tidak wajar (`Statis`), dilakukan estimasi ulang OLS tanpa Responden No. 37 ($N = 49$) serta pemodelan **Ordinal Logistic Regression (`MASS::polr`)** yang memperlakukan $Y$ secara ketat sebagai skala ordinal.
+
+```{r robustness-check}
+# 1. OLS tanpa Responden No. 37
+df_no37 <- df %>% filter(No != 37)
+ols_no37 <- lm(Loyalitas ~ Kecepatan + Keamanan + Kepuasan + Tarif, data = df_no37)
+sum_no37 <- summary(ols_no37)
+
+# 2. Ordinal Logistic Regression (Proportional Odds)
+polr_fit <- MASS::polr(Loyalitas_F ~ Kecepatan + Keamanan + Kepuasan + Tarif, data = df, Hess = TRUE)
+polr_ct  <- coef(summary(polr_fit))
+polr_p   <- pnorm(abs(polr_ct[, "t value"]), lower.tail = FALSE) * 2
+polr_pred_p <- polr_p[1:4]
+polr_or  <- exp(coef(polr_fit))
+
+rob_tbl <- data.frame(
+  Prediktor = c("Kecepatan Penjemputan (X1)", "Keamanan Perjalanan (X2)", "Kepuasan Aplikasi (X3)", "Tarif & Promo (X4)"),
+  OLS_Penuh_b = round(coef(ols_full)[-1], 3),
+  OLS_Penuh_p = round(ols_sum$coefficients[-1, "Pr(>|t|)"], 4),
+  OLS_Tanpa37_b = round(coef(ols_no37)[-1], 3),
+  OLS_Tanpa37_p = round(sum_no37$coefficients[-1, "Pr(>|t|)"], 4),
+  OrdLogit_OR = round(polr_or, 3),
+  OrdLogit_p = round(polr_pred_p, 4),
+  stringsAsFactors = FALSE
+)
+
+fmt_tbl(
+  rob_tbl,
+  caption = paste0(
+    "Tabel 11. Perbandingan Ketahanan Model: OLS Penuh (N=50, Adj.R2=", round(ols_sum$adj.r.squared, 3),
+    ") vs OLS Tanpa No.37 (N=49, Adj.R2=", round(sum_no37$adj.r.squared, 3),
+    ") vs Ordinal Logit (AIC=", round(AIC(polr_fit), 1), ")"
+  )
+)
+```
+
+# Makna dan Interpretasi Temuan
+
+```{r interpretasi-dinamis, include=FALSE}
+sig_vars <- reg_tbl[-1, ] %>% filter(p_value < 0.05)
+top_var  <- reg_tbl[-1, ] %>% arrange(p_value) %>% slice(1)
+top_beta <- reg_tbl[-1, ] %>% arrange(desc(abs(Beta_Std))) %>% slice(1)
+```
+
+Berdasarkan rangkaian pengujian empiris pada data survei ($N = 50$), makna substantif yang dapat ditarik adalah sebagai berikut:
+
+1. **Tingkat Kepuasan dan Loyalitas Umum yang Tinggi**: Seluruh dimensi layanan memperoleh nilai rata-rata di atas `3.9` dari skala `5.0`, dengan proporsi sentimen positif (*Setuju* + *Sangat Setuju*) berkisar antara **`r min(desc_tbl$Positif_Pct)`** hingga **`r max(desc_tbl$Positif_Pct)`**. Hal ini menandakan persepsi pengguna mahasiswa terhadap layanan ojek online secara umum sudah sangat baik.
+2. **Daya Jelaskan Model Secara Simultan**: Keempat prediktor (*Kecepatan Penjemputan*, *Keamanan Perjalanan*, *Kepuasan Aplikasi*, dan *Tarif & Promo*) secara bersama-sama mampu menjelaskan **`r round(ols_sum$r.squared * 100, 1)`%** variasi Loyalitas Penggunaan ($R^2 = `r round(ols_sum$r.squared, 3)`$, Adjusted $R^2 = `r round(ols_sum$adj.r.squared, 3)`$, $p = `r format.pval(f_pval, digits = 3)`$). Sisa variasi sebesar **`r round((1 - ols_sum$r.squared) * 100, 1)`%** dipengaruhi oleh faktor lain di luar model.
+3. **Determinan Utama Loyalitas**:
+   - Secara parsial pada model OLS penuh, prediktor dengan pengaruh paling kuat dan paling signifikan adalah **`r top_var$Term`** ($\beta = `r top_var$Estimate`$, $\text{Beta terstandarisasi} = `r top_var$Beta_Std`$, $p = `r top_var$p_value`$).
+   - Pada model *Ordinal Logistic Regression* (`polr`), arah pengaruh seluruh prediktor konsisten positif (`OR > 1`), yang berarti setiap kenaikan 1 poin persepsi layanan meningkatkan peluang (*odds*) responden berada pada tingkat loyalitas yang lebih tinggi.
+4. **Konsistensi Antar Jurusan**: Uji Kruskal-Wallis ($p = `r round(kw_test$p.value, 4)`$) maupun Mann-Whitney U ($p = `r round(mw_test$p.value, 4)`$) menunjukkan tidak ada perbedaan loyalitas yang signifikan secara statistik antar jurusan. Persepsi loyalitas bersifat relatif seragam di kalangan mahasiswa lintas program studi.
+5. **Evaluasi Asumsi & Ketahanan (*Robustness*)**:
+   - Multikolinearitas aman ($\text{VIF}$ seluruhnya di bawah `5`, maksimum `r round(max(vif_vals), 2)`), homoskedastisitas terpenuhi (Breusch-Pagan $p = `r round(bp_p, 4)`$), dan tidak ada autokorelasi ($DW = `r round(dw_stat, 3)`$).
+   - Normalitas residual pada $N=50$ menghasilkan Shapiro-Wilk $p = `r round(sw_test$p.value, 4)`$ (`r ifelse(sw_test$p.value > 0.05, "terpenuhi", "terdapat penyimpangan dari normalitas karena data diskret Likert dan adanya outlier No. 37")`), sehingga konfirmasi menggunakan model **Ordinal Logistic Regression** menjadi sangat penting dan memberikan kesimpulan arah yang selaras.
+
+# Limitasi Penelitian dan Rekomendasi
+
+1. **Ukuran Sampel & Ketidakseimbangan Jurusan**: Jumlah sampel terbatas pada $N = 50$ dengan dominasi responden dari jurusan Informatika (64%), sehingga generalisasi hasil ke populasi mahasiswa secara luas atau ke jurusan lain (yang masing-masing hanya berjumlah 1–5 orang) perlu dilakukan secara hati-hati.
+2. **Efek Plafon (*Ceiling Effect*) pada Skala Likert**: Sebagian besar jawaban terkonsentrasi pada skor `4` (*Setuju*) dan `5` (*Sangat Setuju*), sementara kategori `1` (*Sangat Tidak Setuju*) dan `2` (*Tidak Setuju*) sangat jarang muncul. Kondisi ini mengurangi variabilitas data dan dapat menekan daya uji statistik.
+3. **Pengukuran Item Tunggal (*Single-Item Construct*)**: Setiap variabel ($X_1 - X_4$ dan $Y$) hanya diukur oleh 1 pertanyaan kuesioner. Dalam penelitian perilaku lanjutan, setiap konstruk sebaiknya diukur oleh minimal 3–5 indikator agar validitas konstruk lebih kuat.
+4. **Desain *Cross-Sectional* & Kualitas Entri**: Survei diambil pada satu rentang waktu singkat (26–30 November 2026) sehingga tidak menangkap dinamika perubahan loyalitas dari waktu ke waktu, serta masih terdapat 1 entri jurusan tidak standar (`Statis` pada responden No. 37) yang menunjukkan perlunya validasi *dropdown* pada form survei.
+5. **Rekomendasi**:
+   - *Bagi pengelola layanan ojol*: prioritaskan peningkatan pada dimensi dengan koefisien pengaruh terbesar dalam model (khususnya **`r top_beta$Term`**) untuk mendorong loyalitas dan rekomendasi pengguna.
+   - *Bagi peneliti selanjutnya*: perbesar ukuran sampel ($N \ge 100$), gunakan sampling berstrata antar jurusan, terapkan validasi input *dropdown* pada kuesioner, dan tambahkan variabel eksternal (misalnya frekuensi penggunaan per minggu, harga pesaing, atau kualitas layanan pelanggan).
