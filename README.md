@@ -74,10 +74,11 @@ Analisis dilakukan dengan **R (`4.6.1`)** dan **R Markdown** (`dplyr`, `tidyr`, 
 
 ```text
 .
-├── README_Survei_Ojol.md         dokumentasi ringkas proyek
-├── Data_Survei_Ojol_Rapi.xlsx    dataset survei (50 responden)
-├── Analisis_Survei_Ojol.Rmd      kode sumber R Markdown
-└── Analisis_Survei_Ojol.html     laporan hasil render HTML
+├── README.md                                       dokumentasi ringkas proyek
+├── Kuisioner Pengaruh Tarif_Promo, ... Online_.pdf instrumen kuesioner survei
+├── Data_Survei_Ojol_Rapi.xlsx                      dataset survei (50 responden)
+├── Analisis_Survei_Ojol.Rmd                        kode sumber R Markdown
+└── Analisis_Survei_Ojol.html                       laporan hasil render HTML                                                                              
 ```
 
 ## Anggota Kelompok 3
