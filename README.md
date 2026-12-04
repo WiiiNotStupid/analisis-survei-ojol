@@ -90,4 +90,4 @@ Analisis dilakukan dengan **R (`4.6.1`)** dan **R Markdown** (`dplyr`, `tidyr`, 
 | MUHAMMAD GIAN PRATAMA  | 3337260092   |
 | NEHAN ALINSKIE         | 3337260130   |
 
-Hasil laporan lengkap akan dihasilkan sebagai `Analisis_Survei_Ojol.html`.
+Hasil laporan lengkap akan dihasilkan sebagai `Analisis_Survei_Ojol.html` dan bisa di akses pada https://rpubs.com/Wiiii/1480690.
