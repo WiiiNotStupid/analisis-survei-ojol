@@ -84,7 +84,7 @@ Analisis dilakukan dengan **R (`4.6.1`)** dan **R Markdown** (`dplyr`, `tidyr`, 
 
 | Nama                   | NIM          |
 |------------------------|--------------|
-| WIBI WICAKSANA         | 3337260021   |
+| WIBI WICAKSANA         | 3337260131   |
 | FAZLURRAHMAN ALFARD    | 3337260010   |
 | MULLAH MUHAMMAD UMAR   | 3337260062   |
 | MUHAMMAD GIAN PRATAMA  | 3337260092   |
